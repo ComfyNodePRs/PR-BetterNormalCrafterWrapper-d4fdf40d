@@ -1,85 +1,86 @@
-# ComfyUI NormalCrafter Clean
+# Better NormalCrafter Wrapper
 
-A ground-up ComfyUI inference implementation for **NormalCrafter**. It uses the released NormalCrafter UNet/VAE weights and the Stable Video Diffusion image encoder/scheduler, but does not reuse the research pipeline or the existing ComfyUI wrapper.
-
-## Why this exists
-
-The existing wrapper mixes node UI, downloads, global pipeline caching, device state, inference, retry logic, resizing, and cleanup. It can also return live CUDA tensors into ComfyUI's cache. This implementation makes ownership explicit:
-
-- one model object owns each component exactly once;
-- no module-level model globals;
-- ComfyUI receives a CPU tensor;
-- CLIP embeddings, RGB latents, and predicted normal latents are stored on CPU between stages;
-- only the active chunk/window is moved to CUDA;
-- the output latent video is preallocated instead of repeatedly grown with `torch.cat`;
-- short clips are actually padded and then trimmed;
-- cleanup runs through a single lifecycle path.
+A small ComfyUI wrapper around NormalCrafter with two nodes, explicit VRAM controls, and staged GPU inference.
 
 ## Nodes
 
-### NormalCrafter Clean - Load
+### NormalCrafter - Load
 
-Loads:
+Selects two model sources through dropdowns:
 
-- `Yanrui95/NormalCrafter`: NormalCrafter UNet and normal VAE;
-- `stabilityai/stable-video-diffusion-img2vid-xt`: CLIP vision encoder and Euler scheduler.
+- **NormalCrafter model** — UNet + VAE
+- **Base model** — CLIP image encoder + feature extractor + scheduler
 
-The model is initially kept on CPU. `auto` dtype selects FP16 on CUDA and FP32 on CPU.
+The wrapper registers and uses ComfyUI's model category `normalcrafter`. It does **not** rely on one hardcoded filesystem root. Model discovery goes through:
 
-### NormalCrafter Clean - Generate Normals
-
-`staged` offload mode runs the model in four explicit phases:
-
-1. CLIP frame embeddings;
-2. RGB VAE encoding;
-3. sliding-window UNet inference;
-4. normal VAE decoding.
-
-Only one heavy component is resident on CUDA at a time. `resident` keeps all components on the selected device and is faster, but needs substantially more VRAM.
-
-The released model uses a deterministic one-step scheduler path. There is therefore intentionally no seed input.
-
-### NormalCrafter Clean - Offload
-
-Moves every model component to CPU and clears the CUDA allocator cache.
-
-## Installation
-
-Place the folder in `ComfyUI/custom_nodes/` and install dependencies inside the same Python environment as ComfyUI:
-
-```bash
-pip install -r requirements.txt
+```python
+folder_paths.get_folder_paths("normalcrafter")
 ```
 
-Restart ComfyUI afterward. The first loader execution downloads the Hugging Face weights unless `local_files_only` is enabled.
+This means the normal ComfyUI location and any `normalcrafter` directories configured through `extra_model_paths.yaml` are searched together.
 
-## Defaults
+The standard location is registered as:
 
-- window size: 14 frames
-- step size: 10 frames
-- temporal overlap: 4 frames in the regular case
-- conditioning FPS: 7
-- motion bucket: 127
-- noise augmentation: 0
-- output: original input resolution
+```text
+<ComfyUI models dir>/normalcrafter/
+```
 
-The final normal vectors are renormalized after resizing by default. Disable this only for strict comparisons with older glue code.
+A corresponding extra path can be configured like this:
 
-## Validation status
+```yaml
+my_models:
+  base_path: D:/AI/
+  normalcrafter: models/normalcrafter/
+```
 
-The source is syntax-checked and the pure window scheduler has unit tests. It has **not** been executed here against the multi-gigabyte model weights on an NVIDIA GPU. The first real validation should compare a fixed clip against the research repository and record both visual output and `torch.cuda.memory_allocated()` across repeated runs.
+Every compatible direct child folder found below any registered `normalcrafter` root appears in the dropdown.
 
-## Attribution
+A local NormalCrafter repo is detected by:
 
-NormalCrafter research code: MIT License. Hugging Face Diffusers-derived UNet execution structure: Apache License 2.0. See `NOTICE`.
+```text
+unet/
+vae/
+```
 
-## Commented edition
+A local SVD base repo is detected by:
 
-This archive is the documentation-heavy edition of the clean implementation.
-Executable statements were checked for AST equivalence against the working build;
-only comments, docstrings, and `ARCHITECTURE.md` were added. Start with:
+```text
+image_encoder/
+feature_extractor/
+scheduler/
+```
 
-1. `ARCHITECTURE.md` for the complete runtime and ownership model;
-2. `nodes.py` for the ComfyUI-facing surface;
-3. `normalcrafter_clean/engine.py` for the inference pipeline;
-4. `preprocess.py`, `windows.py`, and `unet.py` for the isolated subsystems.
+The official Hugging Face sources remain available in the dropdown. If selected, only the required subfolders are downloaded. Existing copies are searched across all registered `normalcrafter` roots first; otherwise the first writable root in ComfyUI's path order is used.
+
+### NormalCrafter - Generate Normals
+
+Inputs:
+
+- `max_resolution` — maximum long edge processed by the model
+- `window_size` — temporal UNet context size; official default is 14
+- `step_size` — distance between temporal windows; official default is 10
+- `chunk_size` — shared CLIP/VAE encode/decode batch size; lower values use less VRAM
+
+`step_size` must be less than or equal to `window_size`.
+
+## Memory model
+
+Inference is deliberately staged:
+
+1. CLIP encoder on GPU
+2. VAE encoder on GPU
+3. temporal UNet on GPU
+4. VAE decoder on GPU
+
+Only the active heavy model is GPU-resident. Full-video CLIP embeddings and latent videos stay on CPU between stages. After every inference call all heavy modules are moved back to CPU automatically; there is no separate offload node.
+
+`window_size` mainly controls temporal-UNet VRAM. `chunk_size` mainly controls CLIP/VAE VRAM. `max_resolution` affects all stages strongly.
+
+## Structure
+
+```text
+nodes.py                         # ComfyUI surface: exactly two nodes
+normalcrafter_clean/model.py     # ComfyUI path discovery + loading + GPU residency
+normalcrafter_clean/inference.py # preprocessing + four-stage inference
+normalcrafter_clean/unet.py      # NormalCrafter-specific SVD UNet forward
+```

@@ -1,0 +1,22 @@
+[project]
+name = "BetterNormalCrafterWrapper"
+version = "1.0.0"
+description = "A better and memory-safe implementation of the beloved NormalCrafterWrapper"
+requires-python = ">=3.13"
+license = "Apache License"
+license-files = ["LICENSE"]
+dependencies = [
+    "diffusers>=0.30.0,<1.0",
+	"transformers>=4.39.0,<5.0",
+	"accelerate>=0.28.0",
+	"huggingface_hub>=0.23.0",
+	"safetensors>=0.4.2",
+]
+
+[project.urls]
+Repository = "https://github.com/kaski23/BetterNormalCrafterWrapper"
+
+[tool.comfy]
+PublisherId = "kaski"
+DisplayName = "Better NormalCrafter Wrapper"
+Icon = ""

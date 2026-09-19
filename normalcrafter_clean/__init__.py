@@ -1,1 +1,1 @@
-"""Clean NormalCrafter inference package."""
+"""NormalCrafter runtime package."""
